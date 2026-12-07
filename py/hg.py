@@ -4,8 +4,47 @@ import json
 import re
 import time
 import requests
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode
 from base.spider import Spider
+
+try:
+    from Crypto.Cipher import AES as _CryptoAES
+except Exception:
+    _CryptoAES = None
+
+try:
+    from cryptography.hazmat.primitives.ciphers import Cipher as _Ciph, algorithms as _Algo, modes as _Modes
+except Exception:
+    _Ciph = None
+
+
+_IMG_KEY = bytes(int(x) for x in '102_53_100_57_54_53_100_102_55_53_51_51_54_50_55_48'.split('_'))
+_IMG_IV = bytes(int(x) for x in '57_55_98_54_48_51_57_52_97_98_99_50_102_98_101_49'.split('_'))
+
+
+def _aes_cbc_decrypt(data):
+    aligned = len(data) - (len(data) % 16)
+    if aligned <= 0:
+        return data
+    buf = data[:aligned]
+    if _CryptoAES is not None:
+        return _CryptoAES.new(_IMG_KEY, _CryptoAES.MODE_CBC, _IMG_IV).decrypt(buf)
+    if _Ciph is not None:
+        dec = _Ciph(_Algo.AES(_IMG_KEY), _Modes.CBC(_IMG_IV)).decryptor()
+        return dec.update(buf) + dec.finalize()
+    return data
+
+
+def _detect_mime(data):
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if data.startswith(b'\x89PNG'):
+        return 'image/png'
+    if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+        return 'image/webp'
+    if data.startswith(b'GIF8'):
+        return 'image/gif'
+    return ''
 
 
 class Spider(Spider):
@@ -38,6 +77,20 @@ class Spider(Spider):
     def _clean(self, text):
         text = re.sub(r'<[^>]*>', ' ', text or '')
         return re.sub(r'\s+', ' ', html_lib.unescape(text)).strip()
+
+    def _proxy_pic(self, raw_pic):
+        if not raw_pic:
+            return ''
+        proxy = ''
+        try:
+            if hasattr(self, 'getProxyUrl'):
+                proxy = (self.getProxyUrl() or '').strip()
+        except Exception:
+            proxy = ''
+        if proxy:
+            sep = '&' if '?' in proxy else '?'
+            return f"{proxy}{sep}{urlencode({'url': raw_pic})}"
+        return raw_pic
 
     def _validate_host(self, cand):
         try:
@@ -94,7 +147,7 @@ class Spider(Spider):
         return '', host
 
     def _parse_cards(self, html, host):
-        segments = html.split('<div class="hg-drama-card">')
+        segments = re.split(r'<div\s+class="hg-drama-card"[^>]*>', html)
         vods = []
         seen = set()
         for seg in segments[1:]:
@@ -117,9 +170,10 @@ class Spider(Spider):
             if not m_pic:
                 m_pic = re.search(r'<img[^>]+src="([^"]+)"', seg)
             if m_pic:
-                raw_pic = m_pic.group(1).strip()
-                if 'cover-placeholder' not in raw_pic:
-                    pic = raw_pic if raw_pic.startswith('http') else f"{host}{raw_pic}"
+                raw_pic = html_lib.unescape(m_pic.group(1).strip())
+                if 'cover-placeholder' not in raw_pic and 'esc(' not in raw_pic:
+                    full_pic = raw_pic if raw_pic.startswith('http') else f"{host}{raw_pic}"
+                    pic = self._proxy_pic(full_pic)
 
             m_ep = re.search(r'class="hg-drama-card__episode"[^>]*>(.*?)</span>', seg, re.S)
             remarks = self._clean(m_ep.group(1)) if m_ep else ''
@@ -151,15 +205,22 @@ class Spider(Spider):
 
     def categoryContent(self, tid, pg, filter, extend):
         page = int(pg or 1)
-        if tid in ('recommend', 'newest'):
+        if tid in ('recommend', 'ranks/hot'):
             if page > 1:
                 return {'page': page, 'pagecount': 1, 'limit': 30, 'total': 0, 'list': []}
-            path = f"/{tid}"
+            path = f"/{tid}" if tid == 'recommend' else f"/{tid}/"
+        elif tid == 'newest':
+            path = '/newest' if page <= 1 else f"/newest/{page}/"
         else:
             path = f"/{tid}/" if page <= 1 else f"/{tid}/{page}/"
         html, host = self._fetch_html(path)
         vods = self._parse_cards(html, host) if html else []
-        has_next = f"/{tid}/{page + 1}/" in html if html else False
+        has_next = bool(
+            html and (
+                re.search(r'<link\s+rel="next"\s+href="[^"]+"', html)
+                or f"/{tid}/{page + 1}/" in html
+            )
+        )
         return {
             'page': page,
             'pagecount': page + 1 if has_next else page,
@@ -177,7 +238,7 @@ class Spider(Spider):
             return {'list': []}
 
         title = vid
-        pic = ''
+        raw_pic = ''
         desc = ''
         ep_nums = []
 
@@ -186,7 +247,7 @@ class Spider(Spider):
             try:
                 data = json.loads(m_data.group(1))
                 title = data.get('title') or title
-                pic = data.get('coverSrc') or data.get('posterSrc') or ''
+                raw_pic = data.get('coverSrc') or data.get('posterSrc') or ''
                 desc = data.get('description') or ''
                 t_eps = data.get('trackingEpisodes') or {}
                 if isinstance(t_eps, dict):
@@ -208,7 +269,7 @@ class Spider(Spider):
         vod = {
             'vod_id': vid,
             'vod_name': title,
-            'vod_pic': pic,
+            'vod_pic': self._proxy_pic(raw_pic),
             'vod_remarks': f"共{len(ep_nums)}集",
             'vod_content': desc,
             'vod_play_from': 'HG短剧',
@@ -247,3 +308,25 @@ class Spider(Spider):
         except Exception:
             pass
         return {'parse': 0, 'url': ''}
+
+    def proxy(self, param):
+        return self.localProxy(param)
+
+    def localProxy(self, param):
+        url = (param or {}).get('url') or ''
+        if not url:
+            return [404, 'text/plain', b'missing url']
+        try:
+            host = self._get_host()
+            resp = self.session.get(url, headers={'Referer': f"{host}/"}, timeout=self.timeout)
+            if resp.status_code >= 400 or not resp.content:
+                return [404, 'text/plain', b'empty']
+            raw = resp.content
+            mime = _detect_mime(raw)
+            if mime:
+                return [200, mime, raw]
+            dec = _aes_cbc_decrypt(raw)
+            mime = _detect_mime(dec) or 'image/jpeg'
+            return [200, mime, dec]
+        except Exception:
+            return [500, 'text/plain', b'error']
