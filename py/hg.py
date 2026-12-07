@@ -137,7 +137,12 @@ class Spider(Spider):
         url = f"{host}{path}"
         try:
             resp = self.session.get(url, headers={'Referer': f"{host}/"}, timeout=self.timeout)
-            if resp.status_code < 400 and ('hg-drama-card' in resp.text or 'hg-rank-item' in resp.text or 'videoInitialData' in resp.text):
+            if resp.status_code < 400 and (
+                'hg-drama-card' in resp.text
+                or 'hg-rank-item' in resp.text
+                or 'hg-topic-card' in resp.text
+                or 'videoInitialData' in resp.text
+            ):
                 return resp.text, host
         except Exception:
             pass
@@ -153,6 +158,45 @@ class Spider(Spider):
     def _main_section(self, html):
         idx = html.find('<main')
         return html[idx:] if idx > 0 else html
+
+    def _extract_pic(self, seg, host):
+        m_pic = re.search(r'data-src="([^"]+)"', seg)
+        if not m_pic:
+            m_pic = re.search(r'<img[^>]+src="([^"]+)"', seg)
+        if not m_pic:
+            return ''
+        raw_pic = html_lib.unescape(m_pic.group(1).strip())
+        if 'cover-placeholder' in raw_pic or 'esc(' in raw_pic:
+            return ''
+        full_pic = raw_pic if raw_pic.startswith('http') else f"{host}{raw_pic}"
+        return self._proxy_pic(full_pic)
+
+    def _parse_topics(self, html, host):
+        body = self._main_section(html)
+        segments = re.split(r'<a\s+class="hg-topic-card"[^>]*href="/topics/([^/"\'>]+)/"[^>]*>', body)
+        vods = []
+        seen = set()
+        for i in range(1, len(segments) - 1, 2):
+            slug = segments[i].strip()
+            seg = segments[i + 1]
+            if not slug or slug in seen or slug == 'page':
+                continue
+            m_title = re.search(r'class="hg-topic-card__title"[^>]*>(.*?)</h3>', seg, re.S)
+            if not m_title:
+                m_title = re.search(r'<img[^>]+alt="([^"]+)"', seg)
+            title = self._clean(m_title.group(1)) if m_title else slug
+            m_desc = re.search(r'class="hg-topic-card__desc"[^>]*>(.*?)</p>', seg, re.S)
+            remarks = self._clean(m_desc.group(1))[:20] if m_desc else '专题'
+            pic = self._extract_pic(seg, host)
+            seen.add(slug)
+            vods.append({
+                'vod_id': f"topic:{slug}",
+                'vod_name': title,
+                'vod_pic': pic,
+                'vod_remarks': remarks,
+                'vod_tag': 'folder',
+            })
+        return vods
 
     def _parse_cards(self, html, host):
         body = self._main_section(html)
@@ -180,15 +224,7 @@ class Spider(Spider):
             if not title:
                 continue
 
-            pic = ''
-            m_pic = re.search(r'data-src="([^"]+)"', seg)
-            if not m_pic:
-                m_pic = re.search(r'<img[^>]+src="([^"]+)"', seg)
-            if m_pic:
-                raw_pic = html_lib.unescape(m_pic.group(1).strip())
-                if 'cover-placeholder' not in raw_pic and 'esc(' not in raw_pic:
-                    full_pic = raw_pic if raw_pic.startswith('http') else f"{host}{raw_pic}"
-                    pic = self._proxy_pic(full_pic)
+            pic = self._extract_pic(seg, host)
 
             m_ep = re.search(r'class="hg-drama-card__episode"[^>]*>(.*?)</span>', seg, re.S)
             remarks = self._clean(m_ep.group(1)) if m_ep else ''
@@ -208,29 +244,56 @@ class Spider(Spider):
 
     def homeContent(self, filter):
         classes = [
+            {'type_id': 'ai-yuanchuang', 'type_name': 'AI 原创'},
             {'type_id': 'ai-duanju', 'type_name': 'AI 短剧'},
             {'type_id': 'ai-manju', 'type_name': 'AI 漫剧'},
-            {'type_id': 'ai-yuanchuang', 'type_name': 'AI 原创'},
-            {'type_id': 'newest', 'type_name': '最新'},
-            {'type_id': 'recommend', 'type_name': '推荐'},
+            {'type_id': 'ranks/potential', 'type_name': '潜力榜'},
+            {'type_id': 'ranks/recommend', 'type_name': '推荐榜'},
             {'type_id': 'ranks/hot', 'type_name': '热榜'},
+            {'type_id': 'topics', 'type_name': '专题'},
         ]
         return {'class': classes}
 
     def homeVideoContent(self):
-        res = self.categoryContent('recommend', '1', False, {})
+        res = self.categoryContent('ranks/recommend', '1', False, {})
         return {'list': res.get('list', [])[:12]}
 
     def categoryContent(self, tid, pg, filter, extend):
         page = int(pg or 1)
-        if tid in ('recommend', 'ranks/hot'):
+        if tid == 'topics':
+            path = '/topics/' if page <= 1 else f"/topics/page/{page}/"
+            html, host = self._fetch_html(path)
+            vods = self._parse_topics(html, host) if html else []
+            has_next = bool(html and (re.search(r'<link\s+rel="next"\s+href="[^"]+"', html) or f"/topics/page/{page + 1}/" in html))
+            return {
+                'page': page,
+                'pagecount': page + 1 if has_next else page,
+                'limit': len(vods) or 20,
+                'total': 9999 if has_next else len(vods),
+                'list': vods,
+            }
+
+        if tid.startswith('topic:'):
+            slug = tid.split(':', 1)[1]
+            path = f"/topics/{slug}/" if page <= 1 else f"/topics/{slug}/page/{page}/"
+            html, host = self._fetch_html(path)
+            vods = self._parse_cards(html, host) if html else []
+            has_next = bool(html and re.search(r'<link\s+rel="next"\s+href="[^"]+"', html))
+            return {
+                'page': page,
+                'pagecount': page + 1 if has_next else page,
+                'limit': len(vods) or 24,
+                'total': 9999 if has_next else len(vods),
+                'list': vods,
+            }
+
+        if tid.startswith('ranks/'):
             if page > 1:
-                return {'page': page, 'pagecount': 1, 'limit': 30, 'total': 0, 'list': []}
-            path = f"/{tid}" if tid == 'recommend' else f"/{tid}/"
-        elif tid == 'newest':
-            path = '/newest' if page <= 1 else f"/newest/{page}/"
+                return {'page': page, 'pagecount': 1, 'limit': 20, 'total': 0, 'list': []}
+            path = f"/{tid}/"
         else:
             path = f"/{tid}/" if page <= 1 else f"/{tid}/{page}/"
+
         html, host = self._fetch_html(path)
         vods = self._parse_cards(html, host) if html else []
         has_next = bool(
