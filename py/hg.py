@@ -81,15 +81,19 @@ class Spider(Spider):
     def _proxy_pic(self, raw_pic):
         if not raw_pic:
             return ''
-        proxy = ''
-        try:
-            if hasattr(self, 'getProxyUrl'):
+        if hasattr(self, 'proxyUrl'):
+            try:
+                return self.proxyUrl({'url': raw_pic})
+            except Exception:
+                pass
+        if hasattr(self, 'getProxyUrl'):
+            try:
                 proxy = (self.getProxyUrl() or '').strip()
-        except Exception:
-            proxy = ''
-        if proxy:
-            sep = '&' if '?' in proxy else '?'
-            return f"{proxy}{sep}{urlencode({'url': raw_pic})}"
+                if proxy:
+                    sep = '&' if '?' in proxy else '?'
+                    return f"{proxy}{sep}{urlencode({'url': raw_pic})}"
+            except Exception:
+                pass
         return raw_pic
 
     def _validate_host(self, cand):
@@ -133,7 +137,7 @@ class Spider(Spider):
         url = f"{host}{path}"
         try:
             resp = self.session.get(url, headers={'Referer': f"{host}/"}, timeout=self.timeout)
-            if resp.status_code < 400 and ('hg-drama-card' in resp.text or 'videoInitialData' in resp.text):
+            if resp.status_code < 400 and ('hg-drama-card' in resp.text or 'hg-rank-item' in resp.text or 'videoInitialData' in resp.text):
                 return resp.text, host
         except Exception:
             pass
@@ -146,8 +150,19 @@ class Spider(Spider):
             pass
         return '', host
 
+    def _main_section(self, html):
+        idx = html.find('<main')
+        return html[idx:] if idx > 0 else html
+
     def _parse_cards(self, html, host):
-        segments = re.split(r'<div\s+class="hg-drama-card"[^>]*>', html)
+        body = self._main_section(html)
+        if 'hg-drama-card' in body:
+            segments = re.split(r'<div\s+class="hg-drama-card"[^>]*>', body)
+        elif 'hg-rank-item' in body:
+            segments = re.split(r'<div\s+[^>]*class="[^"]*hg-rank-item[^"]*"[^>]*>', body)
+        else:
+            segments = []
+
         vods = []
         seen = set()
         for seg in segments[1:]:
@@ -177,6 +192,10 @@ class Spider(Spider):
 
             m_ep = re.search(r'class="hg-drama-card__episode"[^>]*>(.*?)</span>', seg, re.S)
             remarks = self._clean(m_ep.group(1)) if m_ep else ''
+            if not remarks:
+                m_rank = re.search(r'class="hg-rank-num[^"]*"[^>]*>(.*?)</span>', seg, re.S)
+                if m_rank:
+                    remarks = f"TOP {self._clean(m_rank.group(1))}"
 
             seen.add(vid)
             vods.append({
@@ -192,7 +211,6 @@ class Spider(Spider):
             {'type_id': 'ai-duanju', 'type_name': 'AI 短剧'},
             {'type_id': 'ai-manju', 'type_name': 'AI 漫剧'},
             {'type_id': 'ai-yuanchuang', 'type_name': 'AI 原创'},
-            {'type_id': 'chigua', 'type_name': '吃瓜'},
             {'type_id': 'newest', 'type_name': '最新'},
             {'type_id': 'recommend', 'type_name': '推荐'},
             {'type_id': 'ranks/hot', 'type_name': '热榜'},
@@ -309,11 +327,16 @@ class Spider(Spider):
             pass
         return {'parse': 0, 'url': ''}
 
-    def proxy(self, param):
-        return self.localProxy(param)
-
     def localProxy(self, param):
-        url = (param or {}).get('url') or ''
+        return self.proxy(param)
+
+    def proxy(self, params):
+        if isinstance(params, str):
+            try:
+                params = json.loads(params)
+            except Exception:
+                params = {}
+        url = (params or {}).get('url') or ''
         if not url:
             return [404, 'text/plain', b'missing url']
         try:
