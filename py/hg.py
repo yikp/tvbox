@@ -251,12 +251,12 @@ class Spider(Spider):
 
     def homeContent(self, filter):
         classes = [
-            {'type_id': 'ai-yuanchuang', 'type_name': 'AI 原创'},
-            {'type_id': 'ai-duanju', 'type_name': 'AI 短剧'},
-            {'type_id': 'ai-manju', 'type_name': 'AI 漫剧'},
+            {'type_id': 'ai-yuanchuang', 'type_name': 'HG原创'},
+            {'type_id': 'ai-duanju', 'type_name': '短剧'},
+            {'type_id': 'ai-manju', 'type_name': '漫剧'},
             {'type_id': 'ranks/potential', 'type_name': '潜力榜'},
             {'type_id': 'ranks/recommend', 'type_name': '推荐榜'},
-            {'type_id': 'ranks/hot', 'type_name': '热榜'},
+            {'type_id': 'ranks/hot', 'type_name': '排行榜'},
             {'type_id': 'topics', 'type_name': '专题'},
         ]
         return {'class': classes}
