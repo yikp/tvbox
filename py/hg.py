@@ -251,7 +251,7 @@ class Spider(Spider):
 
     def homeContent(self, filter):
         classes = [
-            {'type_id': 'ai-yuanchuang', 'type_name': 'HG原创'},
+            {'type_id': 'ai-yuanchuang', 'type_name': '原创剧集'},
             {'type_id': 'ai-duanju', 'type_name': '短剧'},
             {'type_id': 'ai-manju', 'type_name': '漫剧'},
             {'type_id': 'ranks/potential', 'type_name': '潜力榜'},
