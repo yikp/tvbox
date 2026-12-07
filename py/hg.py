@@ -157,7 +157,14 @@ class Spider(Spider):
 
     def _main_section(self, html):
         idx = html.find('<main')
-        return html[idx:] if idx > 0 else html
+        body = html[idx:] if idx > 0 else html
+        m_active = re.search(r'<div\s+class="[^"]*hg-card-grid[^"]*is-active[^"]*"[^>]*>', body)
+        if m_active:
+            start = m_active.start()
+            m_next_grid = re.search(r'<div\s+class="[^"]*hg-card-grid[^"]*"[^>]*>', body[m_active.end():])
+            end = m_active.end() + m_next_grid.start() if m_next_grid else len(body)
+            return body[start:end]
+        return body
 
     def _extract_pic(self, seg, host):
         m_pic = re.search(r'data-src="([^"]+)"', seg)
@@ -275,7 +282,7 @@ class Spider(Spider):
 
         if tid.startswith('topic:'):
             slug = tid.split(':', 1)[1]
-            path = f"/topics/{slug}/" if page <= 1 else f"/topics/{slug}/page/{page}/"
+            path = f"/topics/{slug}/" if page <= 1 else f"/topics/{slug}/{page}/"
             html, host = self._fetch_html(path)
             vods = self._parse_cards(html, host) if html else []
             has_next = bool(html and re.search(r'<link\s+rel="next"\s+href="[^"]+"', html))
@@ -283,7 +290,7 @@ class Spider(Spider):
                 'page': page,
                 'pagecount': page + 1 if has_next else page,
                 'limit': len(vods) or 24,
-                'total': 9999 if has_next else len(vods),
+                'total': (page + 1) * (len(vods) or 24) if has_next else len(vods),
                 'list': vods,
             }
 
@@ -291,22 +298,25 @@ class Spider(Spider):
             if page > 1:
                 return {'page': page, 'pagecount': 1, 'limit': 20, 'total': 0, 'list': []}
             path = f"/{tid}/"
-        else:
-            path = f"/{tid}/" if page <= 1 else f"/{tid}/{page}/"
+            html, host = self._fetch_html(path)
+            vods = self._parse_cards(html, host) if html else []
+            return {
+                'page': 1,
+                'pagecount': 1,
+                'limit': len(vods) or 20,
+                'total': len(vods),
+                'list': vods,
+            }
 
+        path = f"/{tid}/" if page <= 1 else f"/{tid}/{page}/"
         html, host = self._fetch_html(path)
         vods = self._parse_cards(html, host) if html else []
-        has_next = bool(
-            html and (
-                re.search(r'<link\s+rel="next"\s+href="[^"]+"', html)
-                or f"/{tid}/{page + 1}/" in html
-            )
-        )
+        has_next = bool(html and re.search(r'<link\s+rel="next"\s+href="[^"]+"', html))
         return {
             'page': page,
             'pagecount': page + 1 if has_next else page,
             'limit': len(vods) or 30,
-            'total': 9999 if has_next else len(vods),
+            'total': (page + 1) * (len(vods) or 30) if has_next else len(vods),
             'list': vods,
         }
 
