@@ -1,0 +1,16 @@
+{
+  "spider": "./jar/spider.jar;md5;eed94600331e52c853b7d62f621967c8",
+  "wallpaper": "https://wallpaper-1tg.pages.dev/",
+  "sites": [
+    {
+      "key": "hg_drama",
+      "name": "短剧 • HG",
+      "type": 3,
+      "api": "./py/hg.py",
+      "searchable": 1,
+      "quickSearch": 1,
+      "changeable": 1,
+      "genre": "shortdrama"
+    }
+  ]
+}
